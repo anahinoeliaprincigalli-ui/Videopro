@@ -1,0 +1,150 @@
+import React, { useState, useEffect } from 'react';
+import { View, Text, FlatList, TouchableOpacity, StyleSheet, ActivityIndicator, Alert, Dimensions } from 'react-native';
+import { Icon } from 'react-native-elements';
+import { Video } from 'expo-av';
+import * as ImagePicker from 'expo-image-picker';
+import { initializeApp } from 'firebase/app';
+import { getFirestore, collection, addDoc, onSnapshot, query, orderBy } from 'firebase/firestore';
+import { getStorage, ref, uploadBytes, getDownloadURL } from 'firebase/storage';
+
+// --- CONFIGURACIÓN ---
+const firebaseConfig = {
+  apiKey: "TU_API_KEY",
+  authDomain: "TU_PROJECT.firebaseapp.com",
+  projectId: "TU_PROJECT_ID",
+  storageBucket: "TU_PROJECT.appspot.com",
+  messagingSenderId: "ID_SENDER",
+  appId: "TU_APP_ID"
+};
+
+const app = initializeApp(firebaseConfig);
+const db = getFirestore(app);
+const storage = getStorage(app);
+
+// --- COMPONENTE DE VIDEO ---
+const VideoCard = ({ video }) => (
+  <View style={styles.videoContainer}>
+    <Video
+      source={{ uri: video.url }}
+      rate={1.0}
+      volume={1.0}
+      isMuted={false}
+      resizeMode="cover"
+      shouldPlay={false}
+      useNativeControls
+      style={styles.videoPlayer}
+    />
+    <View style={styles.videoInfo}>
+      <Text style={styles.videoTitle}>{video.title}</Text>
+      <Text style={styles.videoDate}>{new Date(video.createdAt).toLocaleDateString()}</Text>
+    </View>
+  </View>
+);
+
+// --- PANTALLA DE INICIO (FEED) ---
+export const HomeScreen = () => {
+  const [videos, setVideos] = useState([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    // Escucha en tiempo real los videos subidos
+    const q = query(collection(db, "videos"), orderBy("createdAt", "desc"));
+    const unsubscribe = onSnapshot(q, (snapshot) => {
+      const videoList = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+      setVideos(videoList);
+      setLoading(false);
+    });
+    return () => unsubscribe();
+  }, []);
+
+  if (loading) return <ActivityIndicator size="large" style={{marginTop: 50}} />;
+
+  return (
+    <View style={styles.container}>
+      <FlatList 
+        data={videos}
+        renderItem={({ item }) => <VideoCard video={item} />}
+        keyExtractor={item => item.id}
+        ListEmptyComponent={<Text style={styles.emptyText}>No hay videos aún. ¡Sé el primero!</Text>}
+      />
+    </View>
+  );
+};
+
+// --- PANTALLA DE SUBIDA ---
+export const UploadScreen = () => {
+  const [uploading, setUploading] = useState(false);
+
+  const pickVideo = async () => {
+    const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (status !== 'granted') {
+      Alert.alert("Error", "Necesitamos permisos para acceder a tu galería.");
+      return;
+    }
+
+    let result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ImagePicker.MediaTypeOptions.Videos,
+      allowsEditing: true,
+      quality: 1,
+    });
+
+    if (!result.canceled) {
+      handleUpload(result.assets[0].uri);
+    }
+  };
+
+  const handleUpload = async (uri) => {
+    setUploading(true);
+    try {
+      // 1. Convertir URI a Blob (necesario para Firebase)
+      const response = await fetch(uri);
+      const blob = await response.blob();
+      
+      // 2. Subir a Firebase Storage
+      const filename = `videos/${Date.now()}.mp4`;
+      const storageRef = ref(storage, filename);
+      await uploadBytes(storageRef, blob);
+      
+      // 3. Obtener URL de descarga
+      const downloadURL = await getDownloadURL(storageRef);
+
+      // 4. Guardar referencia en Firestore
+      await addDoc(collection(db, "videos"), {
+        title: "Nuevo Video de Galería",
+        url: downloadURL,
+        createdAt: Date.now(),
+      });
+
+      Alert.alert("¡Éxito!", "Video publicado en tu feed.");
+    } catch (e) {
+      console.error(e);
+      Alert.alert("Error", "No se pudo subir el video.");
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  return (
+    <View style={styles.center}>
+      <TouchableOpacity onPress={pickVideo} disabled={uploading} style={styles.uploadBtn}>
+        <Icon name="cloud-upload" size={80} color={uploading ? "#ccc" : "#ff0000"} />
+        <Text style={styles.uploadText}>{uploading ? "Subiendo..." : "Toca para subir un video"}</Text>
+      </TouchableOpacity>
+      {uploading && <ActivityIndicator size="large" color="#ff0000" style={{marginTop: 20}} />}
+    </View>
+  );
+};
+
+// --- ESTILOS ---
+const styles = StyleSheet.create({
+  container: { flex: 1, backgroundColor: '#f2f2f2' },
+  center: { flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: '#fff' },
+  videoContainer: { marginBottom: 20, backgroundColor: '#fff', elevation: 3 },
+  videoPlayer: { width: '100%', height: 250 },
+  videoInfo: { padding: 15 },
+  videoTitle: { fontSize: 18, fontWeight: 'bold' },
+  videoDate: { color: '#888', fontSize: 12, marginTop: 5 },
+  uploadBtn: { alignItems: 'center', padding: 40, borderStyle: 'dashed', borderWidth: 2, borderColor: '#ddd', borderRadius: 20 },
+  uploadText: { marginTop: 10, fontSize: 16, color: '#555' },
+  emptyText: { textAlign: 'center', marginTop: 50, color: '#999' }
+});
